@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, FormEvent } from "react";
+import { PRIVACY_CONSENT } from "@/lib/privacy";
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
 
@@ -376,6 +377,47 @@ export default function Home() {
                 </div>
               </div>
             </div>
+          </fieldset>
+
+          {/* 개인정보 수집·이용 동의 */}
+          <fieldset>
+            <legend className="text-lg font-semibold text-gray-900 mb-4">
+              개인정보 수집·이용 동의 <span className="text-red-500">*</span>
+            </legend>
+            <div className="rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-700">
+              <p className="mb-3 break-keep">
+                바른손은 리플렛 제작 신청 처리를 위해 아래와 같이 개인정보를 수집·이용합니다.
+              </p>
+              <dl className="space-y-2">
+                <div className="sm:flex sm:gap-3">
+                  <dt className="shrink-0 font-medium text-gray-900 sm:w-24">수집 항목</dt>
+                  <dd className="break-keep">{PRIVACY_CONSENT.items}</dd>
+                </div>
+                <div className="sm:flex sm:gap-3">
+                  <dt className="shrink-0 font-medium text-gray-900 sm:w-24">이용 목적</dt>
+                  <dd className="break-keep">{PRIVACY_CONSENT.purpose}</dd>
+                </div>
+                <div className="sm:flex sm:gap-3">
+                  <dt className="shrink-0 font-medium text-gray-900 sm:w-24">보유 기간</dt>
+                  <dd className="break-keep">{PRIVACY_CONSENT.retention}</dd>
+                </div>
+              </dl>
+              <p className="mt-3 break-keep text-xs text-gray-500">
+                개인정보 수집·이용에 동의하지 않으실 수 있으나, 동의하지 않으시면 리플렛 제작 신청이 제한됩니다.
+              </p>
+            </div>
+            <label className="mt-3 flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                name="privacyConsent"
+                value="동의"
+                required
+                className="mt-0.5 w-4 h-4 shrink-0 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+              />
+              <span className="text-sm text-gray-900 break-keep">
+                위 개인정보 수집·이용 내용을 확인하였으며 이에 동의합니다. (필수)
+              </span>
+            </label>
           </fieldset>
 
           {/* Submit */}

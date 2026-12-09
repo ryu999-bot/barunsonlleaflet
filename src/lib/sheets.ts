@@ -10,6 +10,7 @@ interface LeafletRow {
   deadline: string;
   notes: string;
   phoneCallRequest: string;
+  privacyConsent: string;
   fileName?: string;
   fileData?: string;
   fileMimeType?: string;

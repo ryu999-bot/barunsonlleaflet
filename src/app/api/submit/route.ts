@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { sendSlackNotification } from "@/lib/slack";
 import { appendToSheet, saveSlackThread } from "@/lib/sheets";
+import { PRIVACY_CONSENT } from "@/lib/privacy";
 
 export async function POST(request: Request) {
   try {
@@ -31,6 +32,15 @@ export async function POST(request: Request) {
       }
     }
 
+    // 개인정보 수집·이용 동의 (필수) — 화면 검증을 우회한 요청도 차단
+    if (formData.get("privacyConsent") !== "동의") {
+      return NextResponse.json(
+        { error: "개인정보 수집·이용에 동의해 주세요." },
+        { status: 400 }
+      );
+    }
+    const privacyConsent = `동의 (v${PRIVACY_CONSENT.VERSION})`;
+
     const file = formData.get("file") as File | null;
     let fileName: string | undefined;
     let fileData: string | undefined;
@@ -43,7 +53,7 @@ export async function POST(request: Request) {
     }
 
     // Google Sheets 저장
-    const row = await appendToSheet({ ...data, fileName, fileData, fileMimeType });
+    const row = await appendToSheet({ ...data, privacyConsent, fileName, fileData, fileMimeType });
 
     // Slack 알림 (봇 토큰 또는 웹훅 URL이 설정된 경우에만)
     // 시트 저장은 이미 끝났으므로 알림 실패로 신청 자체를 실패 처리하지 않음 (중복 재신청 방지)

@@ -22,19 +22,21 @@ var COL = {
   draftDone: 15,   // O 초안 완료 여부 (편집팀)
   printDone: 16,   // P 리플렛 인쇄 완료 여부 (인쇄팀)
   shipDone: 17,    // Q 배송 완료 여부 (포장팀)
-  // ---- 자동 기록 영역 (W~AC) : 손으로 수정하지 않음 ----
+  // ---- 자동 기록 영역 (W~AD) : 손으로 수정하지 않음 ----
   slackTs: 23,        // W 슬랙 스레드 ts
   draftDoneAt: 24,    // X 초안 완료일시
   printDoneAt: 25,    // Y 인쇄 완료일시
   shipDoneAt: 26,     // Z 배송 완료일시
   draftRemindAt: 27,  // AA 초안 리마인드 일시
   printRemindAt: 28,  // AB 인쇄 리마인드 일시
-  shipRemindAt: 29    // AC 배송 리마인드 일시
+  shipRemindAt: 29,   // AC 배송 리마인드 일시
+  privacyConsent: 30  // AD 개인정보 수집·이용 동의 (버전 + 동의일시)
 };
 
 var TRACKING_HEADERS = [
   "슬랙 스레드 ts\n(자동)", "초안 완료일시\n(자동)", "인쇄 완료일시\n(자동)", "배송 완료일시\n(자동)",
-  "초안 리마인드\n(자동)", "인쇄 리마인드\n(자동)", "배송 리마인드\n(자동)"
+  "초안 리마인드\n(자동)", "인쇄 리마인드\n(자동)", "배송 리마인드\n(자동)",
+  "개인정보 동의\n(자동)"
 ];
 
 // 공정 순서대로. 이전 단계 완료(초안은 신청 접수) 후 영업일 기준 STALL_BUSINESS_DAYS일이
@@ -111,6 +113,10 @@ function doPost(e) {
     sheet.getRange(insertRow, 13).setWrap(true);
     sheet.getRange(insertRow, 14).setHorizontalAlignment("center");
     sheet.getRange(insertRow, COL.draftDone, 1, 3).insertCheckboxes();
+    // 개인정보 동의 기록: "동의 (v2026-12-02) 2026-12-02 14:03:11"
+    if (data.privacyConsent) {
+      sheet.getRange(insertRow, COL.privacyConsent).setValue(data.privacyConsent + " " + now);
+    }
     SpreadsheetApp.flush();
 
     return json_({ success: true, row: insertRow });
@@ -341,13 +347,15 @@ function setup() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = getSheet_();
 
-  if (sheet.getMaxColumns() < COL.shipRemindAt) {
-    sheet.insertColumnsAfter(sheet.getMaxColumns(), COL.shipRemindAt - sheet.getMaxColumns());
+  var lastTrackingCol = COL.slackTs + TRACKING_HEADERS.length - 1;
+  if (sheet.getMaxColumns() < lastTrackingCol) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), lastTrackingCol - sheet.getMaxColumns());
   }
   sheet.getRange(HEADER_ROW, COL.slackTs, 1, TRACKING_HEADERS.length)
     .setValues([TRACKING_HEADERS])
     .setFontColor("#888888")
     .setWrap(true);
+
 
   ScriptApp.getProjectTriggers().forEach(function (t) {
     var fn = t.getHandlerFunction();
