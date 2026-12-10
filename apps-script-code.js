@@ -8,7 +8,8 @@
 // 최초 1회: 스크립트 속성(SLACK_BOT_TOKEN, SLACK_CHANNEL_ID) 등록 후 setup() 실행
 // =====================================================================
 
-var SHEET_INDEX = 0;
+// 신청 데이터 탭 이름. 탭 순서가 바뀌어도(앞에 다른 탭 추가 등) 이 이름으로 찾음
+var SHEET_NAME = "입력란";
 var HEADER_ROW = 1;
 
 var COL = {
@@ -115,6 +116,10 @@ function doPost(e) {
     sheet.getRange(insertRow, COL.draftDone, 1, 3).insertCheckboxes();
     // 개인정보 동의 기록: "동의 (v2026-12-02) 2026-12-02 14:03:11"
     if (data.privacyConsent) {
+      // setup()을 아직 안 돌려 AD열이 없어도 신청이 실패하지 않도록 열을 먼저 확보
+      if (sheet.getMaxColumns() < COL.privacyConsent) {
+        sheet.insertColumnsAfter(sheet.getMaxColumns(), COL.privacyConsent - sheet.getMaxColumns());
+      }
       sheet.getRange(insertRow, COL.privacyConsent).setValue(data.privacyConsent + " " + now);
     }
     SpreadsheetApp.flush();
@@ -143,7 +148,7 @@ function setSlackThread_(data) {
 function handleEdit(e) {
   var range = e.range;
   var sheet = range.getSheet();
-  if (sheet.getIndex() !== SHEET_INDEX + 1) return;
+  if (sheet.getSheetId() !== getSheet_().getSheetId()) return;
 
   var firstCol = range.getColumn();
   var lastCol = firstCol + range.getNumColumns() - 1;
@@ -426,7 +431,9 @@ function businessDaysBetween_(from, to) {
 // 유틸
 // ---------------------------------------------------------------------
 function getSheet_() {
-  return SpreadsheetApp.getActiveSpreadsheet().getSheets()[SHEET_INDEX];
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  if (!sheet) throw new Error("'" + SHEET_NAME + "' 탭을 찾을 수 없습니다. 탭 이름을 확인해주세요.");
+  return sheet;
 }
 
 function getLastDataRow_(sheet) {
