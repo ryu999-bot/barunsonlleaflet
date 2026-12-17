@@ -2,6 +2,8 @@
 // 바른손 리플렛 신청 시트 Apps Script
 //  - doPost: 웹 폼 신청 → 시트 저장 / Slack 스레드 ts 기록
 //  - handleEdit: O·P·Q 체크 시 완료 일시 자동 기록
+//                U열(운송장번호) 입력 시 알림 대기열에 등록
+//  - processTrackingQueue: 입력 5분 뒤 Slack 신청 스레드에 문자 발송 요청 알림 (1분 트리거)
 //  - checkStalledRequests: 영업일 기준 3일 넘게 다음 단계가 체크 안 된 건을
 //    최초 Slack 신청 알림의 스레드 댓글로 리마인드
 //
@@ -15,6 +17,8 @@ var HEADER_ROW = 1;
 var COL = {
   submittedAt: 1,  // A 신청일시
   company: 2,      // B 회사명
+  contactName: 3,  // C 담당자명
+  phone: 4,        // D 연락처
   email: 5,        // E 이메일
   quantity: 9,     // I 수량
   deadline: 10,    // J 납기일
@@ -23,7 +27,8 @@ var COL = {
   draftDone: 15,   // O 초안 완료 여부 (편집팀)
   printDone: 16,   // P 리플렛 인쇄 완료 여부 (인쇄팀)
   shipDone: 17,    // Q 배송 완료 여부 (포장팀)
-  // ---- 자동 기록 영역 (W~AD) : 손으로 수정하지 않음 ----
+  trackingNo: 21,  // U 운송장번호 (포장팀 입력)
+  // ---- 자동 기록 영역 (W~AE) : 손으로 수정하지 않음 ----
   slackTs: 23,        // W 슬랙 스레드 ts
   draftDoneAt: 24,    // X 초안 완료일시
   printDoneAt: 25,    // Y 인쇄 완료일시
@@ -31,14 +36,19 @@ var COL = {
   draftRemindAt: 27,  // AA 초안 리마인드 일시
   printRemindAt: 28,  // AB 인쇄 리마인드 일시
   shipRemindAt: 29,   // AC 배송 리마인드 일시
-  privacyConsent: 30  // AD 개인정보 수집·이용 동의 (버전 + 동의일시)
+  privacyConsent: 30, // AD 개인정보 수집·이용 동의 (버전 + 동의일시)
+  trackingNotice: 31  // AE 운송장 알림 기록 ("운송장번호 | 알림일시")
 };
 
 var TRACKING_HEADERS = [
   "슬랙 스레드 ts\n(자동)", "초안 완료일시\n(자동)", "인쇄 완료일시\n(자동)", "배송 완료일시\n(자동)",
   "초안 리마인드\n(자동)", "인쇄 리마인드\n(자동)", "배송 리마인드\n(자동)",
-  "개인정보 동의\n(자동)"
+  "개인정보 동의\n(자동)", "운송장 알림\n(자동)"
 ];
+
+// 운송장번호 입력 시 스레드에서 태깅할 사람 (전우람: CRM에서 배송 안내 문자 발송)
+var SHIP_NOTICE_MENTION = "<@U08RH9W9S79>";
+var COURIER_NAME = "CJ대한통운";
 
 // 공정 순서대로. 이전 단계 완료(초안은 신청 접수) 후 영업일 기준 STALL_BUSINESS_DAYS일이
 // 지나도록 체크되지 않으면 mention 대상에게 스레드 댓글로 알림
@@ -156,6 +166,10 @@ function handleEdit(e) {
   var lastRow = range.getRow() + range.getNumRows() - 1;
   if (lastRow < firstRow) return;
 
+  if (COL.trackingNo >= firstCol && COL.trackingNo <= lastCol) {
+    queueTrackingNotice_(sheet, firstRow, lastRow);
+  }
+
   var now = new Date();
   STAGES.forEach(function (stage) {
     if (stage.doneCol < firstCol || stage.doneCol > lastCol) return;
@@ -173,6 +187,158 @@ function handleEdit(e) {
       doneAtRange.setValues(doneAts).setNumberFormat("yyyy-MM-dd HH:mm");
     }
   });
+}
+
+// ---------------------------------------------------------------------
+// 운송장번호 입력 → Slack 신청 스레드에 문자 발송 요청
+//  - 입력 후 TRACKING_DELAY_MIN분 기다렸다가 그 시점의 U열 값으로 알림
+//    (그 사이 오타를 고치면 고친 번호로 한 번만 알림. 다시 고치면 대기 시간도 다시 시작)
+//  - 새로 입력·변경된 번호만 알림 (AE열에 알린 번호를 기록해 중복 방지)
+//  - 운송장번호 형식(숫자 10~12자리)이 아닌 메모 등은 무시
+// ---------------------------------------------------------------------
+var TRACKING_DELAY_MIN = 5;
+var TRACKING_QUEUE_KEY = "TRACKING_PENDING";  // 스크립트 속성: { "행번호": 마지막 입력 시각(ms) }
+
+// handleEdit에서 호출: 바로 보내지 않고 대기열에 등록
+function queueTrackingNotice_(sheet, firstRow, lastRow) {
+  // 운송장번호 형식인 행만 등록 (삭제·메모 입력은 무시)
+  var values = sheet.getRange(firstRow, COL.trackingNo, lastRow - firstRow + 1, 1).getValues();
+  var rows = [];
+  values.forEach(function (v, i) { if (normTrackingNo_(v[0])) rows.push(firstRow + i); });
+  if (!rows.length) return;
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) { console.error("운송장 대기열 등록: 잠금 획득 실패"); return; }
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var queue = JSON.parse(props.getProperty(TRACKING_QUEUE_KEY) || "{}");
+    var now = Date.now();
+    rows.forEach(function (row) { queue[row] = now; });
+    props.setProperty(TRACKING_QUEUE_KEY, JSON.stringify(queue));
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// 1분마다 도는 시간 트리거: 입력 후 TRACKING_DELAY_MIN분이 지난 행을 알림
+function processTrackingQueue() {
+  var props = PropertiesService.getScriptProperties();
+  if (!props.getProperty(TRACKING_QUEUE_KEY)) return;  // 대기 없음 → 바로 종료
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return;  // 다음 회차에 처리
+  try {
+    var queue = JSON.parse(props.getProperty(TRACKING_QUEUE_KEY) || "{}");
+    var due = Date.now() - TRACKING_DELAY_MIN * 60000;
+    var sheet = getSheet_();
+    Object.keys(queue).forEach(function (row) {
+      if (queue[row] > due) return;  // 아직 대기 중
+      try {
+        notifyTrackingRow_(sheet, Number(row));
+      } catch (err) {
+        console.error(row + "행 운송장 알림 실패: " + err);
+      }
+      delete queue[row];
+    });
+    if (Object.keys(queue).length) props.setProperty(TRACKING_QUEUE_KEY, JSON.stringify(queue));
+    else props.deleteProperty(TRACKING_QUEUE_KEY);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function notifyTrackingRow_(sheet, row) {
+  if (row <= HEADER_ROW) return;
+  ensureColumns_(sheet, COL.trackingNotice);
+  var r = sheet.getRange(row, 1, 1, COL.trackingNotice).getValues()[0];
+  var trackingNo = normTrackingNo_(r[COL.trackingNo - 1]);
+  if (!trackingNo) return;
+  var company = String(r[COL.company - 1]).trim();
+  if (!company) return;
+
+  var prevNo = String(r[COL.trackingNotice - 1] || "").split("|")[0].trim();
+  if (prevNo === trackingNo) return;  // 이미 알린 번호 (또는 도입 전 번호)
+
+  var threadTs = String(r[COL.slackTs - 1] || "");
+  if (!threadTs) {
+    var submittedAt = parseDate_(r[COL.submittedAt - 1]);
+    threadTs = (submittedAt && findOriginalSlackTs_(submittedAt, company)) || "";
+    if (threadTs) sheet.getRange(row, COL.slackTs).setNumberFormat("@").setValue(threadTs);
+  }
+
+  var text = buildTrackingText_({
+    rowNum: row,
+    company: company,
+    contactName: String(r[COL.contactName - 1] || "-"),
+    phone: String(r[COL.phone - 1] || "-"),
+    quantity: r[COL.quantity - 1],
+    trackingNo: trackingNo,
+    prevNo: prevNo,
+    inThread: !!threadTs
+  });
+  if (postSlack_(text, threadTs)) {
+    var now = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd HH:mm");
+    sheet.getRange(row, COL.trackingNotice).setNumberFormat("@").setValue(trackingNo + " | " + now);
+  }
+}
+
+function buildTrackingText_(p) {
+  var sheetUrl = SpreadsheetApp.getActiveSpreadsheet().getUrl() + "#gid=" + getSheet_().getSheetId() + "&range=A" + p.rowNum;
+  var lines = [];
+  if (p.prevNo) {
+    lines.push(":arrows_counterclockwise: *운송장번호 변경* " + SHIP_NOTICE_MENTION);
+  } else {
+    lines.push(":package: *리플렛 발송 완료 · 운송장번호 등록* " + SHIP_NOTICE_MENTION);
+  }
+  if (!p.inThread) {
+    lines.push("*" + esc_(p.company) + "* (" + esc_(String(p.quantity)) + ")");
+  }
+  lines.push("• 택배사: " + COURIER_NAME);
+  lines.push("• 운송장번호: *" + formatTrackingNo_(p.trackingNo) + "*" +
+    (p.prevNo ? " (이전: ~" + formatTrackingNo_(p.prevNo) + "~)" : ""));
+  lines.push("• 받는 분: " + esc_(p.contactName) + " / " + esc_(p.phone));
+  if (p.prevNo) {
+    lines.push("운송장번호가 바뀌었어요. 이미 문자를 보냈다면 정정 문자를 보내주세요.");
+  } else {
+    lines.push("발송이 완료됐어요. CRM에서 담당자님께 *배송 안내 문자*를 보내주세요.");
+  }
+  lines.push("<" + sheetUrl + "|:page_facing_up: 시트 " + p.rowNum + "행 바로가기>");
+  return lines.join("\n");
+}
+
+// "6020-9940-2900", "602099402900" → "602099402900". 운송장 형식이 아니면 ""
+function normTrackingNo_(v) {
+  var s = String(v || "").trim();
+  if (!/^[\d\s-]+$/.test(s)) return "";
+  var digits = s.replace(/\D/g, "");
+  return digits.length >= 10 && digits.length <= 12 ? digits : "";
+}
+
+function formatTrackingNo_(digits) {
+  return digits.length === 12 ? digits.replace(/(\d{4})(\d{4})(\d{4})/, "$1-$2-$3") : digits;
+}
+
+// 도입 시점에 이미 입력돼 있던 운송장번호는 알림 없이 "도입 전"으로 기록 (setup에서 호출)
+function markExistingTrackingNumbers_(sheet) {
+  var lastRow = getLastDataRow_(sheet);
+  if (lastRow <= HEADER_ROW) return 0;
+  var n = lastRow - HEADER_ROW;
+  var nos = sheet.getRange(HEADER_ROW + 1, COL.trackingNo, n, 1).getValues();
+  var noticeRange = sheet.getRange(HEADER_ROW + 1, COL.trackingNotice, n, 1);
+  var notices = noticeRange.getValues();
+  var marked = 0;
+  for (var i = 0; i < n; i++) {
+    var no = normTrackingNo_(nos[i][0]);
+    if (no && !notices[i][0]) { notices[i][0] = no + " | 도입 전 (알림 없음)"; marked++; }
+  }
+  noticeRange.setNumberFormat("@").setValues(notices);
+  return marked;
+}
+
+function ensureColumns_(sheet, col) {
+  if (sheet.getMaxColumns() < col) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), col - sheet.getMaxColumns());
+  }
 }
 
 // ---------------------------------------------------------------------
@@ -361,11 +527,17 @@ function setup() {
     .setFontColor("#888888")
     .setWrap(true);
 
+  // 기존에 입력돼 있던 운송장번호는 이미 발송된 건 → 알림 없이 기록만
+  var marked = markExistingTrackingNumbers_(sheet);
+  console.log("기존 운송장번호 " + marked + "건은 알림 없이 '도입 전'으로 기록");
 
   ScriptApp.getProjectTriggers().forEach(function (t) {
     var fn = t.getHandlerFunction();
-    if (fn === "handleEdit" || fn === "checkStalledRequests") ScriptApp.deleteTrigger(t);
+    if (fn === "handleEdit" || fn === "checkStalledRequests" || fn === "processTrackingQueue") {
+      ScriptApp.deleteTrigger(t);
+    }
   });
+  ScriptApp.newTrigger("processTrackingQueue").timeBased().everyMinutes(1).create();
   ScriptApp.newTrigger("handleEdit").forSpreadsheet(ss).onEdit().create();
   ScriptApp.newTrigger("checkStalledRequests").timeBased().atHour(10).everyDays(1).inTimezone(TZ).create();
 
