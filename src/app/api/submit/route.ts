@@ -3,7 +3,36 @@ import { sendSlackNotification } from "@/lib/slack";
 import { appendToSheet, saveSlackThread } from "@/lib/sheets";
 import { PRIVACY_CONSENT } from "@/lib/privacy";
 
+// 첨부파일: 화면 안내와 같은 기준을 서버에서도 확인 (화면 검사는 우회 가능)
+const ALLOWED_FILE_EXTENSIONS = ["pdf", "jpg", "jpeg", "png", "ai", "psd", "zip"];
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+
+// 같은 IP에서 짧은 시간에 반복 신청하는 스팸 방지 (컨테이너 1대 기준 메모리 카운터)
+const RATE_WINDOW_MS = 10 * 60 * 1000;
+const RATE_MAX = 10;
+const recentByIp = new Map<string, number[]>();
+
+function isRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const hits = (recentByIp.get(ip) || []).filter((t) => now - t < RATE_WINDOW_MS);
+  hits.push(now);
+  recentByIp.set(ip, hits);
+  if (recentByIp.size > 5000) {
+    for (const [k, v] of recentByIp) if (v.every((t) => now - t >= RATE_WINDOW_MS)) recentByIp.delete(k);
+  }
+  return hits.length > RATE_MAX;
+}
+
 export async function POST(request: Request) {
+  const ip = (request.headers.get("x-forwarded-for") || "").split(",")[0].trim() ||
+    request.headers.get("x-real-ip") || "unknown";
+  if (isRateLimited(ip)) {
+    return NextResponse.json(
+      { error: "신청이 너무 많이 접수되었습니다. 잠시 후 다시 시도해 주세요." },
+      { status: 429 }
+    );
+  }
+
   try {
     const formData = await request.formData();
 
@@ -46,6 +75,19 @@ export async function POST(request: Request) {
     let fileData: string | undefined;
     let fileMimeType: string | undefined;
     if (file && file.size > 0) {
+      const ext = file.name.split(".").pop()?.toLowerCase() || "";
+      if (!ALLOWED_FILE_EXTENSIONS.includes(ext)) {
+        return NextResponse.json(
+          { error: "첨부파일은 PDF, JPG, PNG, AI, PSD, ZIP 형식만 가능합니다." },
+          { status: 400 }
+        );
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        return NextResponse.json(
+          { error: "첨부파일은 최대 10MB까지 가능합니다." },
+          { status: 400 }
+        );
+      }
       const buffer = Buffer.from(await file.arrayBuffer());
       fileName = file.name;
       fileMimeType = file.type || "application/octet-stream";

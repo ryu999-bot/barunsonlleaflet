@@ -58,6 +58,7 @@ declare global {
 export default function Home() {
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<"success" | "error" | null>(null);
+  const [errorMessage, setErrorMessage] = useState("");
   const [zonecode, setZonecode] = useState("");
   const [address, setAddress] = useState("");
   const [deadline, setDeadline] = useState("");
@@ -65,6 +66,8 @@ export default function Home() {
 
   // 페이지는 빌드 시 미리 렌더링되므로 날짜 기본값은 브라우저에서 계산
   useEffect(() => {
+    // 서버 렌더링 결과와 어긋나지 않도록 마운트 후 1회만 브라우저 날짜로 설정 (의도된 동작)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setToday(toDateString(new Date()));
     setDeadline(getDefaultDeadline());
   }, []);
@@ -87,6 +90,7 @@ export default function Home() {
     const form = e.currentTarget;
     setSubmitting(true);
     setResult(null);
+    setErrorMessage("");
 
     const formData = new FormData(form);
 
@@ -97,6 +101,11 @@ export default function Home() {
         form.reset();
         setDeadline(getDefaultDeadline());
       } else {
+        // 첨부파일 형식·크기, 반복 신청 등 신청자가 고칠 수 있는 사유는 그대로 안내
+        if (res.status === 400 || res.status === 429) {
+          const body = (await res.json().catch(() => null)) as { error?: string } | null;
+          if (body?.error) setErrorMessage(body.error);
+        }
         setResult("error");
       }
     } catch {
@@ -127,7 +136,11 @@ export default function Home() {
         )}
         {result === "error" && (
           <div className="mb-6 rounded-lg bg-red-50 border border-red-200 p-4 text-red-800">
-            신청 중 오류가 발생했습니다.<br className="sm:hidden" /> 다시 시도해 주세요.
+            {errorMessage || (
+              <>
+                신청 중 오류가 발생했습니다.<br className="sm:hidden" /> 다시 시도해 주세요.
+              </>
+            )}
           </div>
         )}
 

@@ -7,7 +7,9 @@
 //  - checkStalledRequests: 영업일 기준 3일 넘게 다음 단계가 체크 안 된 건을
 //    최초 Slack 신청 알림의 스레드 댓글로 리마인드
 //
-// 최초 1회: 스크립트 속성(SLACK_BOT_TOKEN, SLACK_CHANNEL_ID) 등록 후 setup() 실행
+// 최초 1회: 스크립트 속성(SLACK_BOT_TOKEN, SLACK_CHANNEL_ID, SUBMIT_TOKEN) 등록 후 setup() 실행
+//  - SUBMIT_TOKEN: 웹앱 호출 토큰. Next.js 서버 환경변수 GOOGLE_APPS_SCRIPT_TOKEN과 같은 값.
+//    설정되어 있으면 토큰이 다른 요청은 거절함
 // =====================================================================
 
 // 신청 데이터 탭 이름. 탭 순서가 바뀌어도(앞에 다른 탭 추가 등) 이 이름으로 찾음
@@ -75,6 +77,11 @@ var TZ = "Asia/Seoul";
 // ---------------------------------------------------------------------
 function doPost(e) {
   var data = JSON.parse(e.postData.contents);
+  // 우리 Next.js 서버에서 온 요청인지 확인 (웹앱 주소만 알아서는 쓸 수 없도록)
+  var expectedToken = PropertiesService.getScriptProperties().getProperty("SUBMIT_TOKEN");
+  if (expectedToken && !safeEqual_(String(data.token || ""), expectedToken)) {
+    return json_({ success: false, error: "unauthorized" });
+  }
   if (data.action === "setSlackThread") {
     return json_(setSlackThread_(data));
   }
@@ -95,23 +102,24 @@ function doPost(e) {
       var safeName = String(data.fileName).replace(/"/g, '""');
       fileCell = '=HYPERLINK("' + driveFile.getUrl() + '","' + safeName + '")';
     } else if (data.fileName) {
-      fileCell = data.fileName;
+      fileCell = asText_(data.fileName);
     }
 
+    // 신청자가 입력한 값은 asText_로 감싸 시트에서 수식으로 실행되지 않게 함
     var rowData = [
       now,
-      data.companyName,
-      data.contactName,
-      data.phone,
-      data.email,
-      data.address,
-      data.partnerCode || "",
-      data.purpose,
-      data.quantity,
-      data.deadline,
+      asText_(data.companyName),
+      asText_(data.contactName),
+      asText_(data.phone),
+      asText_(data.email),
+      asText_(data.address),
+      asText_(data.partnerCode),
+      asText_(data.purpose),
+      asText_(data.quantity),
+      asText_(data.deadline),
       fileCell,
-      data.phoneCallRequest || "",
-      data.notes || "",
+      asText_(data.phoneCallRequest),
+      asText_(data.notes),
       "accept",
       false,
       false,
@@ -659,6 +667,20 @@ function groupOpenRowsByEmail_(values) {
     (map[email] = map[email] || []).push(HEADER_ROW + 1 + idx);
   });
   return map;
+}
+
+// 사용자 입력이 =,+,-,@ 등으로 시작하면 앞에 '를 붙여 수식이 아닌 글자로 저장 (수식 주입 방지)
+function asText_(v) {
+  var s = v === undefined || v === null ? "" : String(v);
+  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+
+// 토큰 비교 (길이가 같으면 모든 글자를 끝까지 비교)
+function safeEqual_(a, b) {
+  if (a.length !== b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 // Slack mrkdwn 제어문자 이스케이프

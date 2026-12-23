@@ -39,3 +39,14 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# AI 도구 작업 기록·개인 설정 (공개 저장소에 올리지 않음)
+.bkit/
+.claude/settings.local.json
+
+# 고객 명단 등 데이터 내보내기 파일
+*.csv
+*.xlsx
+*.xls
+data/
+backup/
