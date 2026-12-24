@@ -282,11 +282,12 @@ export default function Home() {
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label htmlFor="quantity" className="block text-sm font-medium text-gray-700 mb-1">
-                    수량
+                    수량 <span className="text-red-500">*</span>
                   </label>
                   <select
                     id="quantity"
                     name="quantity"
+                    required
                     className="w-full rounded-lg border border-gray-300 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none"
                     size={1}
                   >
